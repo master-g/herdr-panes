@@ -11,10 +11,13 @@ import layouts
 
 
 def main():
-    layout = herdr.export()["layout"]
-    root = layout["root"]
-    for path, ratio in layouts.ratio_plan(root, layouts.balanced(root)):
-        herdr.set_split_ratio(path=path, ratio=ratio, tab_id=layout["tab_id"])
+    initial, _ = herdr.target_layout()
+    tab_id = initial["tab_id"]
+    with herdr.tab_lock(tab_id):
+        layout = herdr.export(tab_id=tab_id)["layout"]
+        root = layout["root"]
+        for path, ratio in layouts.ratio_plan(root, layouts.balanced(root)):
+            herdr.set_split_ratio(path=path, ratio=ratio, tab_id=tab_id)
     return 0
 
 

@@ -1,6 +1,6 @@
 id = "herdr-panes"
 name = "Panes"
-version = "0.1.0"
+version = "0.2.0"
 min_herdr_version = "0.9.0"
 description = "Dwindle-style splitting, master layout, and lossless pane geometry for Herdr."
 platforms = ["linux", "macos"]
@@ -29,7 +29,7 @@ command = ["python3", "src/promote.py"]
 [[actions]]
 id = "master-width"
 title = "Panes: cycle master width"
-description = "Cycle the master pane through 1/3, 1/2 and 2/3."
+description = "Cycle the root split's first-branch ratio through preset widths."
 contexts = ["pane"]
 command = ["python3", "src/master_width.py"]
 

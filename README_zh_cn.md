@@ -12,11 +12,11 @@
 |---|---|
 | `herdr-panes.smart-split` | 沿焦点 pane 的视觉长边切分，焦点跟到新 pane |
 | `herdr-panes.promote` | 把焦点 pane 换到 master 位置 |
-| `herdr-panes.master-width` | 让 master pane 在 1/3、1/2、2/3 之间循环 |
-| `herdr-panes.equalize` | 均分各处分割比例，尽量不移动进程 |
+| `herdr-panes.master-width` | 让根 split 第一分支的占比在 1/3、1/2、2/3 之间循环 |
+| `herdr-panes.equalize` | 按轴向槽位均分各处分割比例，不移动进程 |
 | `herdr-panes.cycle` | 让 tab 在若干布局预设间循环 |
 
-除 `cycle` 需要改变拓扑时会把 pane 移动到临时 tab 再插回来之外，其余动作都只改分割比例或做一次 pane 交换 —— 不重启终端、不打断正在跑的进程。`cycle` 的重排任何一步失败都会把 tab 完整回滚。
+除 `cycle` 需要改变拓扑时会把 pane 移动到临时 tab 再插回来之外，其余动作都只改分割比例或做一次 pane 交换 —— 不重启终端、不打断正在跑的进程。`cycle` 重排中途失败时会尝试回滚到原布局；若回滚本身也失败，临时 staging tab 会保持打开并在错误消息里给出其 ID，避免杀掉正在运行的进程。
 
 ## Install
 
@@ -47,12 +47,14 @@ description = "equalize"
 
 ## Configuration
 
-可选，放在 `herdr plugin config-dir panes` 打印的目录里，文件名 `config.json`。不存在就用默认值；改完立即生效，不用重启 herdr。
+可选，放在 `herdr plugin config-dir herdr-panes` 打印的目录里，文件名 `config.json`。不存在就用默认值；改完立即生效，不用重启 herdr。
 
 ```json
 {
   "cell_aspect": 2.0,
   "preserve_split": false,
+  "min_width": 0,
+  "min_height": 0,
   "master_widths": [0.333, 0.5, 0.667],
   "cycle": ["columns", "rows"]
 }
@@ -60,10 +62,12 @@ description = "equalize"
 
 | 键 | 默认 | 作用 |
 |---|---|---|
-| `cell_aspect` | `2.0` | 终端 cell 的高宽比，决定 smart-split 判断「视觉长边」的阈值。字体和行距会影响真实比例 |
-| `preserve_split` | `false` | 打开后新切分继承焦点 pane 所在 split 的方向，列保持是列，而不是按长边重算 |
-| `master_widths` | `[0.333, 0.5, 0.667]` | master-width 循环经过的比例 |
-| `cycle` | `["columns", "rows"]` | cycle 经过的布局预设。可选 `columns`（一排列）和 `rows`（一叠行） |
+| `cell_aspect` | `2.0` | 终端 cell 的高宽比（`> 0`），决定 smart-split 判断「视觉长边」的阈值。字体和行距会影响真实比例 |
+| `preserve_split` | `false` | 打开后新切分继承焦点 pane 直接父 split 的方向，而不是按长边重算（注：与 Hyprland 同名选项不同，那里控制已有切分在 resize 时不翻转，这里控制新建切分继承父方向） |
+| `min_width` | `0` | 可选的水平切分最小半宽估算值（cell 数，`>= 0`，按切分几何 `width // 2` 计算，开启 gap/无边框时实际可用宽度可能少 1 cell）；若向右切分后较小一侧低于此值而向下切分不低于 `min_height`，则翻转为 `down`；`0` 表示关闭 |
+| `min_height` | `0` | 可选的垂直切分最小半高估算值（cell 数，`>= 0`，按切分几何 `height // 2` 计算）；与 `min_width` 对称；`0` 表示关闭 |
+| `master_widths` | `[0.333, 0.5, 0.667]` | `master-width` 循环经过的比例列表，要求严格递增且全部落在 `[0.1, 0.9]` 内 |
+| `cycle` | `["columns", "rows"]` | `cycle` 经过的不重复布局预设。可选 `columns`（一排等宽列）和 `rows`（一叠等高行） |
 
 写错的键或坏掉的 JSON 会让动作直接失败并在 `herdr plugin log` 里说明哪个文件、哪一项不对，而不是悄悄忽略。
 

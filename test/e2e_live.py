@@ -13,6 +13,7 @@ Not picked up by `unittest discover` (the pattern is test*.py), and it cannot
 run in CI.
 """
 
+import json
 import os
 import subprocess
 import sys
@@ -26,6 +27,7 @@ import reshape
 
 LABEL = "panes-e2e"
 PASSED = []
+OWNED_STAGING = {}  # staging_id -> own_pane created by this test run
 
 
 def check(name):
@@ -45,8 +47,19 @@ def tab_labels():
     return sorted(t["label"] or "" for t in herdr.call("tab.list")["tabs"])
 
 
-def staging_tabs():
-    return [t for t in herdr.call("tab.list")["tabs"] if t["label"] == reshape.STAGING_LABEL]
+def owned_staging_tabs():
+    return [t for t in herdr.call("tab.list")["tabs"] if t["tab_id"] in OWNED_STAGING]
+
+
+def close_owned_staging(staging_id):
+    own_pane = OWNED_STAGING.get(staging_id)
+    if not own_pane:
+        return
+    try:
+        herdr.call("pane.close", pane_id=own_pane)
+    except herdr.HerdrError as exc:
+        if exc.code not in ("pane_not_found", "tab_not_found"):
+            raise
 
 
 def layout_of(tab_id):
@@ -72,7 +85,7 @@ def failing_move(fail_on):
     return real, flaky, calls
 
 
-@check("reshape rebuilds the target shape and keeps every process")
+@check("reshape rebuilds the target shape, ratios, and keeps every process")
 def _reshape_round_trip(tab):
     before = pids(tab)
     ids = layouts.pane_ids(layout_of(tab)["root"])
@@ -81,9 +94,15 @@ def _reshape_round_trip(tab):
         assert reshape.reshape(layout_of(tab), target) is True, "expected panes to move"
         root = layout_of(tab)["root"]
         assert shape(root) == shape(target), "%s != %s" % (shape(root), shape(target))
+        got_ratios = [(p, n["ratio"]) for p, n in layouts.splits(root)]
+        want_ratios = [(p, n["ratio"]) for p, n in layouts.splits(target)]
+        assert len(got_ratios) == len(want_ratios)
+        for (gp, gr), (wp, wr) in zip(got_ratios, want_ratios):
+            assert gp == wp and abs(gr - wr) < 1e-4, \
+                "ratios mismatch: %s != %s" % (got_ratios, want_ratios)
         assert layouts.pane_ids(root) == ids, "pane order changed"
         assert pids(tab) == before, "a shell was restarted"
-        assert not staging_tabs(), "staging tab left behind"
+        assert not owned_staging_tabs(), "staging tab left behind"
 
 
 @check("a target the tab already matches moves nothing")
@@ -136,7 +155,7 @@ def _rollback(tab):
     assert shape(root) == before_shape, "shape not restored: %s" % shape(root)
     assert [n["ratio"] for _, n in layouts.splits(root)] == before_ratios, "ratios not restored"
     assert pids(tab) == before_pids, "a shell was restarted"
-    assert not staging_tabs(), "staging tab left behind"
+    assert not owned_staging_tabs(), "staging tab left behind"
     assert calls["n"] > 4, "rollback never ran"
 
 
@@ -158,7 +177,7 @@ def _rollback_failure_keeps_staging(tab):
     finally:
         reshape._move = real
 
-    stranded = staging_tabs()
+    stranded = owned_staging_tabs()
     assert stranded, "staging tab was closed with a pane still in it"
     assert stranded[0]["tab_id"] in message, "the error does not name the staging tab"
 
@@ -169,9 +188,23 @@ def _rollback_failure_keeps_staging(tab):
             herdr.call("pane.move", pane_id=pane_id,
                        destination={"type": "tab", "tab_id": tab, "split": "right",
                                     "target_pane_id": anchor})
-    for tab_info in staging_tabs():
-        herdr.call("tab.close", tab_id=tab_info["tab_id"])
+    for tab_info in owned_staging_tabs():
+        close_owned_staging(tab_info["tab_id"])
     assert sorted(layouts.pane_ids(layout_of(tab)["root"])) == sorted(ids), "a pane was lost"
+
+
+@check("reshape restores focus on a non-anchor pane when the tab is active")
+def _focus_preserved(tab):
+    ids = layouts.pane_ids(layout_of(tab)["root"])
+    non_anchor = ids[-1]
+    herdr.call("pane.focus", pane_id=non_anchor)
+    current = layout_of(tab)
+    assert current["focused_pane_id"] == non_anchor
+    other = "down" if current["root"]["direction"] == "right" else "right"
+    assert reshape.reshape(current, layouts.tiled(ids, other)) is True
+    after = layout_of(tab)
+    assert after["focused_pane_id"] == non_anchor, \
+        "focus drifted to %s instead of %s" % (after["focused_pane_id"], non_anchor)
 
 
 @check("a zoomed tab is reshaped and left zoomed")
@@ -189,17 +222,28 @@ def _zoomed(tab):
     herdr.call("pane.zoom", pane_id=ids[0], mode="off")
 
 
-@check("smart-split hands the focus to the new pane")
+@check("smart-split uses explicit action context and hands focus to the new pane")
 def _smart_split_focus(tab):
     # runs last: it leaves a fourth pane in the scratch tab, which teardown closes
     ids = layouts.pane_ids(layout_of(tab)["root"])
-    herdr.call("pane.focus", pane_id=ids[0])
-    subprocess.run([sys.executable, os.path.join(SRC, "smart_split.py")], check=True)
+    # Focus a different pane than the one named in action context so a broken
+    # context-routing implementation cannot accidentally pass.
+    herdr.call("pane.focus", pane_id=ids[-1])
+    env = dict(os.environ)
+    env["HERDR_PLUGIN_ACTION_ID"] = "herdr-panes.smart-split"
+    env["HERDR_PLUGIN_CONTEXT_JSON"] = json.dumps({
+        "focused_pane_id": ids[0],
+        "tab_id": tab,
+    })
+    subprocess.run([sys.executable, os.path.join(SRC, "smart_split.py")], check=True, env=env)
     after = layout_of(tab)
     fresh = [p for p in layouts.pane_ids(after["root"]) if p not in ids]
     assert len(fresh) == 1, "expected exactly one new pane, got %s" % fresh
     assert after["focused_pane_id"] == fresh[0], \
         "focus stayed on %s instead of the new pane" % after["focused_pane_id"]
+    parent = layouts.parent_split(after["root"], fresh[0])
+    assert parent is not None and layouts.pane_ids(parent) == [ids[0], fresh[0]], \
+        "new pane did not split off context target %s: parent=%s" % (ids[0], parent)
 
 
 def build_scratch_tab():
@@ -216,6 +260,15 @@ def main():
         print("needs a running herdr session", file=sys.stderr)
         return 2
 
+    OWNED_STAGING.clear()
+    real_open_staging = reshape._open_staging
+
+    def tracked_open_staging(workspace_id, label=reshape.STAGING_LABEL):
+        staging_id, own_pane = real_open_staging(workspace_id, label=label)
+        OWNED_STAGING[staging_id] = own_pane
+        return staging_id, own_pane
+
+    reshape._open_staging = tracked_open_staging
     tabs_before = tab_labels()
     focus_before = herdr.export()["layout"]["focused_pane_id"]
     tab = build_scratch_tab()
@@ -229,9 +282,10 @@ def main():
                 failures += 1
                 print("FAIL %s\n     %s: %s" % (name, type(exc).__name__, exc))
     finally:
-        for leftover in staging_tabs():
-            print("note: closing leftover staging tab %s" % leftover["tab_id"])
-            herdr.call("tab.close", tab_id=leftover["tab_id"])
+        reshape._open_staging = real_open_staging
+        for leftover in owned_staging_tabs():
+            print("note: closing leftover staging shell in %s" % leftover["tab_id"])
+            close_owned_staging(leftover["tab_id"])
         herdr.call("tab.close", tab_id=tab)
         herdr.call("pane.focus", pane_id=focus_before)
 

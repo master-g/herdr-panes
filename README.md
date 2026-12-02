@@ -12,11 +12,11 @@ All five actions work, standard library only, Python 3.9+. Design and implementa
 |---|---|
 | `herdr-panes.smart-split` | Split the focused pane along its longer visual side, focus follows the new pane |
 | `herdr-panes.promote` | Swap the focused pane into the master position |
-| `herdr-panes.master-width` | Cycle the master pane through 1/3, 1/2, 2/3 |
-| `herdr-panes.equalize` | Equalize split ratios without moving processes when possible |
+| `herdr-panes.master-width` | Cycle the root split's first-branch ratio through 1/3, 1/2, 2/3 |
+| `herdr-panes.equalize` | Equalize split ratios without moving processes |
 | `herdr-panes.cycle` | Cycle the tab through layout presets |
 
-Except for `cycle`, which moves panes to a scratch tab and back when the topology has to change, every action only adjusts split ratios or performs a single pane swap — no terminal restarts, no interrupted processes. If any step of a `cycle` reshape fails, the whole tab is rolled back.
+Except for `cycle`, which moves panes to a staging tab and back when the topology has to change, every action only adjusts split ratios or performs a single pane swap — no terminal restarts, no interrupted processes. If a `cycle` reshape fails mid-way, it attempts to roll the tab back; if rollback itself fails, the staging tab is kept open (and named in the error) so running processes are never destroyed.
 
 ## Install
 
@@ -47,12 +47,14 @@ The one exception: if you **explicitly** assigned the same key to a built-in act
 
 ## Configuration
 
-Optional. Put a `config.json` in the directory printed by `herdr plugin config-dir panes`. Defaults apply when the file is absent; edits take effect immediately, no herdr restart needed.
+Optional. Put a `config.json` in the directory printed by `herdr plugin config-dir herdr-panes`. Defaults apply when the file is absent; edits take effect immediately, no herdr restart needed.
 
 ```json
 {
   "cell_aspect": 2.0,
   "preserve_split": false,
+  "min_width": 0,
+  "min_height": 0,
   "master_widths": [0.333, 0.5, 0.667],
   "cycle": ["columns", "rows"]
 }
@@ -60,10 +62,12 @@ Optional. Put a `config.json` in the directory printed by `herdr plugin config-d
 
 | Key | Default | Purpose |
 |---|---|---|
-| `cell_aspect` | `2.0` | Height-to-width ratio of a terminal cell, which sets the threshold smart-split uses to decide the "longer visual side". Font and line spacing affect the real ratio |
-| `preserve_split` | `false` | When on, a new split inherits the direction of the split the focused pane lives in — a column stays a column instead of being recomputed from the longer side |
-| `master_widths` | `[0.333, 0.5, 0.667]` | Ratios master-width cycles through |
-| `cycle` | `["columns", "rows"]` | Layout presets cycle walks through. Available: `columns` (one row of columns) and `rows` (one stack of rows) |
+| `cell_aspect` | `2.0` | Height-to-width ratio of a terminal cell (`> 0`), which sets the threshold smart-split uses to decide the "longer visual side". Font and line spacing affect the real ratio |
+| `preserve_split` | `false` | When on, a new split inherits the direction of the focused pane's parent split instead of recomputing from the longer side (note: unlike Hyprland's option of the same name, which locks existing splits on resize, this governs newly created splits) |
+| `min_width` | `0` | Optional geometric floor (`>= 0`, cells) for the smaller half of a horizontal split (`width // 2`; note that pane gaps/borders can reduce usable inner cells by 1). If splitting right would fall below this width while splitting down stays at or above `min_height`, smart-split flips to `down`. `0` disables |
+| `min_height` | `0` | Optional geometric floor (`>= 0`, cells) for the smaller half of a vertical split (`height // 2`); symmetric to `min_width`. `0` disables |
+| `master_widths` | `[0.333, 0.5, 0.667]` | Strictly increasing ratios within `[0.1, 0.9]` that `master-width` cycles the root split's first branch through |
+| `cycle` | `["columns", "rows"]` | Unique list of layout presets `cycle` walks through. Available: `columns` (one row of equal-width columns) and `rows` (one stack of equal-height rows) |
 
 An unknown key or broken JSON makes the action fail outright and explains which file and which entry is wrong in `herdr plugin log`, rather than being silently ignored.
 

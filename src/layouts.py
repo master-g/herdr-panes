@@ -10,7 +10,21 @@ root split, False descends into "first", True into "second". Verified against
 herdr 0.9.1 — a path that names no split comes back as `split_not_found`.
 """
 
+import struct
+
 RATIO_EPSILON = 1e-6
+RATIO_MIN = 0.1
+RATIO_MAX = 0.9
+
+
+def ratio_f32(ratio):
+    """Quantize a ratio through IEEE-754 float32, matching herdr's wire precision."""
+    return struct.unpack("f", struct.pack("f", float(ratio)))[0]
+
+
+def clamp_ratio(ratio):
+    """Clamp a split ratio into the range herdr's layout engine accepts."""
+    return max(RATIO_MIN, min(RATIO_MAX, ratio))
 
 
 def pane(pane_id=None, cwd=None):
@@ -71,22 +85,56 @@ def ratio_plan(current, target):
             if abs(now[tuple(path)] - node["ratio"]) > RATIO_EPSILON]
 
 
-def balanced(node, ratio=0.5):
-    """Same shape, every split at `ratio`. The equalize target."""
+def span(node, direction):
+    """Count sibling slots along `direction`; orthogonal subtrees count as 1."""
+    if is_pane(node):
+        return 1
+    if node["direction"] == direction:
+        return span(node["first"], direction) + span(node["second"], direction)
+    return 1
+
+
+def balanced(node, ratio=None):
+    """Same shape, evened out along each split's axis. The equalize target.
+
+    When `ratio` is omitted, each split divides space in proportion to the
+    number of same-direction sibling slots on each side (orthogonal subtrees
+    count as 1), clamped to herdr's [RATIO_MIN, RATIO_MAX] range. Passing an
+    explicit `ratio` sets every split to that fixed value instead.
+    """
     if is_pane(node):
         return node
-    return split(node["direction"], balanced(node["first"], ratio),
-                 balanced(node["second"], ratio), ratio)
+    direction = node["direction"]
+    if ratio is None:
+        left = span(node["first"], direction)
+        right = span(node["second"], direction)
+        target_ratio = clamp_ratio(float(left) / (left + right))
+    else:
+        target_ratio = ratio
+    return split(direction,
+                 balanced(node["first"], ratio),
+                 balanced(node["second"], ratio),
+                 target_ratio)
 
 
 def tiled(ids, direction="right"):
-    """One spine: every split the same direction. Columns, or rows for "down"."""
+    """One direction, balanced binary tree so every pane gets 1/n of the tab."""
     if not ids:
         raise ValueError("tiled needs at least one pane")
-    node = pane(ids[-1])
-    for pane_id in reversed(ids[:-1]):
-        node = split(direction, pane(pane_id), node)
-    return node
+    if len(ids) == 1:
+        return pane(ids[0])
+    mid = len(ids) // 2
+    return split(direction,
+                 tiled(ids[:mid], direction),
+                 tiled(ids[mid:], direction),
+                 clamp_ratio(float(mid) / len(ids)))
+
+
+def is_uniform(node, direction):
+    """True when the tree has at least one split and all splits run along `direction`."""
+    if is_pane(node):
+        return False
+    return all(split_node["direction"] == direction for _, split_node in splits(node))
 
 
 def parent_split(node, pane_id):
@@ -110,9 +158,11 @@ def next_in_cycle(current, values):
 
     Cycling from a ratio the user dragged to by hand lands on the next preset
     up rather than snapping backwards, and an exact preset advances by one.
+    Comparisons use float32 precision to match herdr's split ratios.
     """
+    current_f32 = ratio_f32(current)
     for value in values:
-        if value > current + RATIO_EPSILON:
+        if ratio_f32(value) > current_f32 + RATIO_EPSILON:
             return value
     return values[0]
 

@@ -1,6 +1,6 @@
 # herdr-panes 设计文档
 
-状态：随实现更新（初稿 2026-09-18，最后更新 2026-09-19，对应 0.1.0）。记录已核实的 API 事实和设计取舍，下个会话不用重新查。凡是「实测」字样的结论都在本机 herdr 0.9.1 上跑过。
+状态：随实现更新（初稿 2026-09-18，最后更新 2026-12-02，对应 0.2.0）。记录已核实的 API 事实和设计取舍，下个会话不用重新查。凡是「实测」字样的结论都在本机 herdr 0.9.1 / 0.9.5 上跑过。
 
 ## 1. 这个插件要解决什么
 
@@ -78,43 +78,44 @@ herdr 开新 pane 必须显式选方向（`prefix+v` / `prefix+minus`），布�
 
 ## 4. 功能设计
 
-### 4.1 smart-split（已实现骨架）
+### 4.1 smart-split
 
-hyprland dwindle 规则：按焦点 pane 的**视觉**长边切。终端 cell 高宽比约 2:1，所以判据是 `width_cells >= height_cells * CELL_ASPECT`，而不是直接比 cell 数。
+hyprland dwindle 规则：按焦点 pane 的**视觉**长边切。终端 cell 高宽比约 2:1，所以判据是 `width_cells >= height_cells * cell_aspect`，而不是直接比 cell 数。
 
-`CELL_ASPECT` 通过环境变量暴露，默认 2.0——字体和行距会影响真实比例，这个旋钮必须留着。
+`cell_aspect`、`preserve_split`、`min_width`、`min_height` 均通过 `config.json` 配置（见 §4.5）。默认 `cell_aspect=2.0`、`min_width=0`、`min_height=0`、`preserve_split=false`。当 `min_width` / `min_height > 0` 时，若首选方向对半切后的较小一侧跌破阈值而另一方向未跌破，会自动翻转方向，用于保护终端最小可读列宽/行高。
 
-实现见 `src/smart_split.py`，四次 socket 调用（`layout.export` → `pane.layout` → `pane.get` → `pane.split`），纯函数 `direction_for()` 带 `--check` 自检。
+实现见 `src/smart_split.py`，纯函数 `direction_for()` 带 `--check` 自检。`pane.layout` 在 herdr 0.9.5 中直接遍历平铺树计算几何，zoom 不影响其返回矩形，且 `pane.split` 在 zoomed tab 上可直接执行并由宿主退出 zoom。
 
-`preserve_split` 已实现：`HERDR_PANES_PRESERVE_SPLIT=1` 打开后，用 `layouts.parent_split()` 从导出树里找焦点 pane 的父 split，继承它的 `direction`；焦点 pane 独占整个 tab（没有父 split）时回落到长边判据。默认关，和 hyprland 一致。实测同一个 41×45 的 pane：默认切 `down`，打开后切 `right`。
+`preserve_split` 打开后，用 `layouts.parent_split()` 从导出树里找目标 pane 的直接父 split，继承它的 `direction`（焦点 pane 独占整个 tab 时回落到长边判据；若配置了 `min_width`/`min_height` 仍受其兜底）。注意该选项语义是「新建切分继承父切分方向」，不同于 Hyprland 同名选项（控制已有切分不随 resize 翻转）。
 
 ### 4.2 master 布局
 
-- `promote`（`src/promote.py`）：把焦点 pane 和主位置 pane 做一次 `pane.swap`（显式 source/target 形式）。同 tab、保留进程、保留形状，零风险。主位置就是 `pane_ids(root)[0]`。焦点 pane 已经在主位置时，和 `pane_ids(root)[1]` 交换，也就是降回栈里——hyprland 的 master 布局就是这个行为。实测三 pane 连按两次：`[A,B,C]` 焦点 C → `[C,B,A]` → `[B,C,A]`，**焦点始终跟着进程走而不是跟着位置走**。
-- `master-width`（`src/master_width.py`）：`layouts.next_in_cycle()` 挑下一个比例，`layout.set_split_ratio(path=[])` 改根节点。无损，pane 顺序不变。预设走 `HERDR_PANES_MASTER_WIDTHS`，默认 `0.333,0.5,0.667`。用户手拖到 0.43 之后按一次会落到 0.5，而不是先跳回 0.333。
-  - 根节点是 `down` split 时，改的其实是 master 的高度。同一个概念转 90°，没有为此分支。
+- `promote`（`src/promote.py`）：把目标 pane 和主位置 pane 做一次 `pane.swap`（显式 source/target 形式）。同 tab、保留进程、保留形状，零风险。主位置就是 `pane_ids(root)[0]`。目标 pane 已经在主位置时，和 `pane_ids(root)[1]` 交换，也就是降回栈里——hyprland 的 master 布局就是这个行为。实测三 pane 连按两次：`[A,B,C]` 焦点 C → `[C,B,A]` → `[B,C,A]`，**焦点始终跟着进程走而不是跟着位置走**。
+- `master-width`（`src/master_width.py`）：`layouts.next_in_cycle()` 挑下一个比例，`layout.set_split_ratio(path=[])` 调整**根 split 第一分支的占比**。无损，pane 顺序不变。预设走 `config.json` 的 `master_widths`，默认 `[0.333, 0.5, 0.667]`，配置加载时校验严格递增且落在 herdr 允许的 `[0.1, 0.9]` 内。用户手拖到 0.43 之后按一次会落到 0.5，而不是先跳回 0.333。
+  - 根节点是 `down` split 时，改的其实是第一分支的高度。同一个概念转 90°，没有为此分支。
 
-### 4.3 equalize / cycle 的无损快路径
+### 4.3 equalize / cycle 的无损快路径与等分算法
 
 这是相对现有插件最大的改进。分派逻辑：
 
+- **等分算法（`layouts.balanced` 与 `layouts.tiled`）**：herdr 对 split ratio 做 `[0.1, 0.9]` clamp。简单把所有节点 ratio 设成 `0.5` 在 3+ 同向 pane 下会产生 50%/25%/12.5% 的等比衰减。`balanced()` 改为按当前轴的同向槽位数 `span` 分配比例 `left / (left + right)`（正交子树记作 `1`，结果 clamp 到 `[0.1, 0.9]`）；`tiled()` 按近半平衡二分树构造 `columns`/`rows` 预设，保持视觉顺序不变且各节点比例贴近 `0.5`，不会因 pane 数量多而撞上 `0.1` 下限。
+- **同向结合律识别（`layouts.is_uniform`）**：左倾三列 `right(right(A, C), B)` 与右倾三列在视觉上完全等价。`cycle` 用 `is_uniform` 判断当前 tab 是否已在 `columns`/`rows` 预设中；当目标预设与当前方向一致时，直接对当前树形做 `balanced(root)` 走 `ratio_plan` 无损快路径，不因结合方向不同而搬迁进程。
+
 ```
-if shape_equal(current_root, target):      # 方向 + pane 顺序一致，只差比例
-    for path, ratio in ratio_plan(target):
+if is_uniform(current_root, target_direction):
+    for path, ratio in ratio_plan(current_root, balanced(current_root)):
         layout.set_split_ratio(tab_id, path, ratio)     # 零迁移、零风险
 else:
-    reshape_via_staging(...)               # 只有拓扑真的变了才搬进程
+    reshape_via_staging(...)                            # 只有方向/拓扑真的变了才搬进程
 ```
-
-命中的是最高频场景：连着向右 split 了三次、比例乱了，按 equalize——拓扑本来就对，只需要改比例。现有插件在这种情况下也会把 pane 搬进 staging tab 再搬回来。
-
-`shape_equal` 和 `ratio_plan` 是新的非平凡纯函数，必须有单测。
 
 **重排的实现（`src/reshape.py`）。**`pane.move` 可以带 `target_pane_id` + `split` + `ratio`，所以插回位置是可控的；被移动的 pane 永远落在新 split 的**第二**侧。由此推出插入顺序必须自外向内：开启一个 split 的，是这个 split 第二分支里的第一个 pane，它从当前占着这块区域的 pane 上切出去。`layouts.insert_plan()` 按这个规则出计划，`apply_insert()` 是它的镜像，单测拿两者对拍，确认任意目标树都能精确复原——包括朴素的从左往右插入到不了的「第一分支本身是 split」那种形状。
 
-**anchor 不动。**主位置那个 pane 全程留在原 tab（tab 不能空），其余 pane 先全部停到 staging tab，再按计划插回。因此目标布局必须保持同一个 pane 在主位置，`reshape()` 会校验这一点。
+**并发锁、同 workspace 与安全清理。**修改同一 tab 拓扑或比例的动作在 `HERDR_PLUGIN_STATE_DIR` 下按 `tab_id` 持有非阻塞 `fcntl.flock`，锁内重读最新布局再决策。staging tab 显式建在源 `workspace_id`（避免跨 workspace 移动改变公开 pane ID）且 `cwd="/tmp"`；确认没有用户 pane 遗留后，仅用 `pane.close` 关闭插件自己创建的 `own_pane`（让 herdr 自动回收空 tab），彻底避免先查后 `tab.close` 的 TOCTOU 误杀风险。`layout.export` 查不存在的 tab 返回 `layout_not_found`。每次 `pane.move` 前会核对目标 pane 仍在预期来源 tab，并在返回体中复核 `previous_tab_id`；注：herdr 0.9.5 的 `pane.move` 请求暂未提供 `expected_source_tab_id` 原子参数，检查后到服务端执行前的极短窗口内的原生并发移动属于宿主 API 边界。
 
-**失败就全回滚。**任何一步失败，先把原 tab 里除 anchor 外的 pane 重新停到 staging，再按**原布局**的插入计划重建，然后才把异常抛出去。回滚本身也失败时**不关 staging tab**——里面是用户还在跑的进程，关掉就没了——错误消息里点名 tab id 供人工恢复。两种情况都实测过（见 §8）。
+**anchor 不动与焦点恢复。**主位置那个 pane 全程留在原 tab（tab 不能空），其余 pane 先全部停到 staging tab，再按计划插回。`reshape()` 入口校验目标树与当前树的 pane 集合一致、无重复、无缺失且保持 anchor 不变。重排完成后若用户仍在当前 tab，恢复原来的 `focused_pane_id`（和 zoom 状态），避免焦点漂移到 anchor。
+
+**失败尝试回滚。**任何一步失败，先把原 tab 里除 anchor 外的 pane 重新停到 staging，再按**原布局**的插入计划重建，然后才把异常抛出去。回滚本身也失败时**不关 staging tab**——里面是用户还在跑的进程，关掉就没了——错误消息里点名 tab id 供人工恢复。两种情况都实测过（见 §8）。
 
 ### 4.4 zoom 处理
 
@@ -124,7 +125,7 @@ else:
 
 ### 4.5 用户配置
 
-`HERDR_PLUGIN_CONFIG_DIR/config.json`，实现见 `src/config.py`。四个键：`cell_aspect`、`preserve_split`、`master_widths`、`cycle`。不要硬编码 0.6 这类数字。
+`HERDR_PLUGIN_CONFIG_DIR/config.json`，实现见 `src/config.py`。六个键：`cell_aspect`、`preserve_split`、`min_width`、`min_height`、`master_widths`、`cycle`。不要硬编码 0.6 这类数字。
 
 **改成 JSON 不是 TOML**（原计划是 TOML）：`tomllib` 是 3.11 才进标准库，`/usr/bin/python3` 3.9.6 上实测没有，而 §3 既要 3.9 又不许加依赖，自己写 TOML 子集解析器为了格式好看不划算。`json` 在 3.9 就有。
 
